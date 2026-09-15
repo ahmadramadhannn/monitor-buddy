@@ -18,6 +18,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -53,7 +54,7 @@ private val NAGS = listOf(
     "Sapu the distractions away!",
 )
 
-private val MEOWS = listOf("Meow~", "Mrrp!", "Purrrr…", "Nyaa!")
+val MEOWS = listOf("Meow~", "Mrrp!", "Purrrr…", "Nyaa!")
 
 private const val FIRST_NAG_MS = 2 * 60_000L      // first nag after 2 min
 private const val NAG_INTERVAL_MS = 25 * 60_000L  // then every 25 min
