@@ -35,9 +35,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import monitor_buddy.composeapp.generated.resources.Res
+import monitor_buddy.composeapp.generated.resources.noto_color_emoji
+import org.jetbrains.compose.resources.Font
 
 enum class Tool(val emoji: String, val label: String) {
     PUNCH("👊", "Punch"),
@@ -56,6 +62,30 @@ private val NAGS = listOf(
 
 val MEOWS = listOf("Meow~", "Mrrp!", "Purrrr…", "Nyaa!")
 
+/** Render emoji with the bundled emoji font, everything else with the default font. */
+internal fun emojiAnnotated(text: String, emojiFont: FontFamily): AnnotatedString {
+    val b = AnnotatedString.Builder()
+    var plainStart = 0
+    var i = 0
+    while (i < text.length) {
+        val c = text[i]
+        val emojiStart = c.isHighSurrogate() || c.code == 0xFE0F || c.code in 0x2600..0x27BF
+        if (emojiStart) {
+            if (plainStart < i) b.append(text.substring(plainStart, i))
+            var end = i + 1
+            if (c.isHighSurrogate() && end < text.length && text[end].isLowSurrogate()) end++
+            if (end < text.length && text[end].code == 0xFE0F) end++
+            b.pushStyle(SpanStyle(fontFamily = emojiFont))
+            b.append(text.substring(i, end))
+            b.pop()
+            i = end
+            plainStart = end
+        } else i++
+    }
+    if (plainStart < text.length) b.append(text.substring(plainStart))
+    return b.toAnnotatedString()
+}
+
 private const val FIRST_NAG_MS = 2 * 60_000L      // first nag after 2 min
 private const val NAG_INTERVAL_MS = 25 * 60_000L  // then every 25 min
 private const val NAG_SHOW_MS = 20_000L           // nag stays for 20 s
@@ -65,6 +95,7 @@ fun App(alwaysOnTop: Boolean, onToggleTop: (Boolean) -> Unit) {
     val state = remember { ScreenState() }
     var tool by remember { mutableStateOf(Tool.PUNCH) }
     val lastPaint = remember { mutableStateOf<Offset?>(null) }
+    val emojiFont = FontFamily(Font(Res.font.noto_color_emoji))
 
     var duckVisible by remember { mutableStateOf(false) }
     var duckMsg by remember { mutableStateOf(NAGS.first()) }
@@ -117,8 +148,7 @@ fun App(alwaysOnTop: Boolean, onToggleTop: (Boolean) -> Unit) {
                 translationY = state.shake.y
             }
     ) {
-        Toolbar(tool, { tool = it }, { state.cleanAll() }, alwaysOnTop, onToggleTop)
-
+        Toolbar(tool, { tool = it }, { state.cleanAll() }, alwaysOnTop, onToggleTop, emojiFont)
         Box(Modifier.fillMaxSize()) {
             Canvas(
                 Modifier.fillMaxSize()
@@ -139,7 +169,7 @@ fun App(alwaysOnTop: Boolean, onToggleTop: (Boolean) -> Unit) {
             }
 
             Text(
-                "tip: 👊 punch  •  🧹 sapu to clean  •  💧 water  •  🎨 paint  •  pet the cat",
+                emojiAnnotated("tip: 👊 punch  •  🧹 sapu to clean  •  💧 water  •  🎨 paint  •  pet the cat", emojiFont),
                 Modifier.align(Alignment.BottomStart).padding(12.dp),
                 fontSize = 12.sp,
                 color = Color(0x66000000),
@@ -148,7 +178,7 @@ fun App(alwaysOnTop: Boolean, onToggleTop: (Boolean) -> Unit) {
             Cat(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp))
 
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                ReminderDuck(duckVisible, duckMsg) {
+                ReminderDuck(duckVisible, duckMsg, emojiFont) {
                     duckVisible = false
                     nagEpoch++
                 }
@@ -164,6 +194,7 @@ private fun Toolbar(
     onCleanAll: () -> Unit,
     alwaysOnTop: Boolean,
     onToggleTop: (Boolean) -> Unit,
+    emojiFont: FontFamily,
 ) {
     Surface(color = Color(0xFFF7FAFD), shadowElevation = 4.dp) {
         Row(
@@ -183,13 +214,13 @@ private fun Toolbar(
                         Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(t.emoji, fontSize = 20.sp)
+                        Text(emojiAnnotated(t.emoji, emojiFont), fontSize = 20.sp)
                         Text(t.label, fontSize = 10.sp, color = Color(0xFF445A6A))
                     }
                 }
             }
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick = onCleanAll) { Text("✨ Clean all") }
+            TextButton(onClick = onCleanAll) { Text(emojiAnnotated("✨ Clean all", emojiFont)) }
             Spacer(Modifier.weight(1f))
             Checkbox(checked = alwaysOnTop, onCheckedChange = onToggleTop)
             Text("Always on top", fontSize = 12.sp)

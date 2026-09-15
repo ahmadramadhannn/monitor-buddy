@@ -20,9 +20,22 @@ structured per the [KMP recommended project structure](https://kotlinlang.org/do
 
 ## Run
 
+Desktop:
+
 ```bash
 ./gradlew :composeApp:run
 ```
+
+Web (WebAssembly) — build the static bundle, then serve it with any static server:
+
+```bash
+./gradlew :composeApp:wasmJsBrowserDistribution
+cd composeApp/build/dist/wasmJs/productionExecutable && python3 -m http.server 3000
+```
+
+or run the dev server with hot reload: `./gradlew :composeApp:wasmJsBrowserDevelopmentRun`
+
+> Web needs a WasmGC-capable browser (Chrome 119+, Firefox 120+, Safari 18.2+).
 
 ## Package a native app (dmg / msi / deb)
 
@@ -36,11 +49,14 @@ structured per the [KMP recommended project structure](https://kotlinlang.org/do
 composeApp/
 └── src/
     ├── commonMain/kotlin/com/monitorbuddy/   ← all app code (shared, Compose Multiplatform)
-    │   ├── App.kt        ← shell, toolbar, pointer handling, nag timer
+    │   ├── App.kt        ← shell, toolbar, pointer handling, nag timer, emoji spans
     │   ├── Effects.kt    ← Effect entities + ScreenState + rendering
     │   └── Buddies.kt    ← cat + nag duck
-    └── desktopMain/kotlin/com/monitorbuddy/  ← desktop entry point
-        └── Main.kt
+    ├── desktopMain/kotlin/com/monitorbuddy/  ← desktop entry point
+    │   └── Main.kt
+    └── wasmJsMain/                           ← web entry point
+        ├── kotlin/com/monitorbuddy/Main.kt
+        └── resources/index.html
 ```
 
 Want it on Android later? Add an `androidTarget()` + `androidMain` source set to

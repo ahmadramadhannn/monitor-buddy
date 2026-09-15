@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -90,12 +91,13 @@ fun Cat(modifier: Modifier = Modifier) {
         }
     }
 
-    Column(modifier.offset { IntOffset(pos.x.roundToInt(), pos.y.roundToInt()) }) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            if (bubble != null) {
-                Surface(color = Color.White, shape = RoundedCornerShape(12.dp), shadowElevation = 2.dp) {
-                    Text(bubble!!, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), fontSize = 13.sp)
-                }
+    Column(
+        modifier.offset { IntOffset(pos.x.roundToInt(), pos.y.roundToInt()) },
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (bubble != null) {
+            Surface(color = Color.White, shape = RoundedCornerShape(12.dp), shadowElevation = 2.dp) {
+                Text(bubble!!, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), fontSize = 13.sp)
             }
         }
         Canvas(
@@ -202,7 +204,7 @@ private fun DrawScope.drawCat(phase: Float, blinking: Boolean, happy: Boolean) {
 
 /** The nag duck. Pops up, wiggles, tells you to get back to work. Click to dismiss. */
 @Composable
-fun ReminderDuck(visible: Boolean, message: String, onDismiss: () -> Unit) {
+fun ReminderDuck(visible: Boolean, message: String, emojiFont: FontFamily, onDismiss: () -> Unit) {
     AnimatedVisibility(
         visible,
         enter = slideInVertically { it / 3 } + fadeIn(),
@@ -219,7 +221,12 @@ fun ReminderDuck(visible: Boolean, message: String, onDismiss: () -> Unit) {
             modifier = Modifier.pointerInput(Unit) { detectTapGestures { onDismiss() } },
         ) {
             Surface(color = Color.White, shape = RoundedCornerShape(12.dp), shadowElevation = 4.dp) {
-                Text(message, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    emojiAnnotated(message, emojiFont),
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
             Canvas(Modifier.size(110.dp, 92.dp).graphicsLayer { rotationZ = rot }) { drawDuck() }
         }
