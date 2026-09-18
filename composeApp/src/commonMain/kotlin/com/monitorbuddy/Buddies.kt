@@ -57,9 +57,17 @@ private val CREAM = Color(0xFFFFE9C9)
 private val PINK = Color(0xFFF48FB1)
 private val INK = Color(0xFF2B2B2B)
 
-/** A chunky cat. Pet it, drag it around, it judges you either way. */
+/**
+ * A chunky cat. Pet it, drag it around, it judges you either way.
+ * [onVentRequest] — invoked on double-click (opens the vent overlay on desktop).
+ * [onDragDelta] — if set, dragging the cat moves the host window (desktop pet mode).
+ */
 @Composable
-fun Cat(modifier: Modifier = Modifier) {
+fun Cat(
+    modifier: Modifier = Modifier,
+    onVentRequest: (() -> Unit)? = null,
+    onDragDelta: ((Offset) -> Unit)? = null,
+) {
     var pos by remember { mutableStateOf(Offset.Zero) }
     var phase by remember { mutableFloatStateOf(0f) }
     var sinceBlink by remember { mutableFloatStateOf(0f) }
@@ -109,18 +117,21 @@ fun Cat(modifier: Modifier = Modifier) {
                     scaleX = b
                     scaleY = b
                 }
-                .pointerInput(Unit) {
-                    detectTapGestures {
-                        happy = 1.2f
-                        wiggle = 0.6f
-                        bubble = MEOWS.random()
-                        bubbleT = 1.5f
-                    }
+                .pointerInput(onVentRequest) {
+                    detectTapGestures(
+                        onTap = {
+                            happy = 1.2f
+                            wiggle = 0.6f
+                            bubble = MEOWS.random()
+                            bubbleT = 1.5f
+                        },
+                        onDoubleTap = { onVentRequest?.invoke() },
+                    )
                 }
-                .pointerInput(Unit) {
+                .pointerInput(onDragDelta) {
                     detectDragGestures { ch, amt ->
                         ch.consume()
-                        pos += amt
+                        if (onDragDelta != null) onDragDelta(amt) else pos += amt
                         if (happy <= 0f) {
                             happy = 1f
                             bubble = "Purrrr…"

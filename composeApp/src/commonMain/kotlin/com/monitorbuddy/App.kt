@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,83 +89,188 @@ private const val FIRST_NAG_MS = 2 * 60_000L      // first nag after 2 min
 private const val NAG_INTERVAL_MS = 25 * 60_000L  // then every 25 min
 private const val NAG_SHOW_MS = 20_000L           // nag stays for 20 s
 
+/**
+ * Shared state for the whole buddy system. On desktop one instance drives
+ * three windows (cat, vent overlay, duck popup); on web a single window.
+ */
+class BuddyState {
+    val screen = ScreenState()
+    var tool by mutableStateOf(Tool.PUNCH)
+    var venting by mutableStateOf(false)
+    var duckVisible by mutableStateOf(false)
+    var duckMsg by mutableStateOf(NAGS.first())
+    var nagEpoch by mutableIntStateOf(0)
+    private var lastPaint by mutableStateOf<Offset?>(null)
+
+    fun act(p: Offset, tap: Boolean) {
+        when (tool) {
+            Tool.PUNCH -> if (tap) screen.punch(p)
+            Tool.WATER -> screen.water(p, !tap)
+            Tool.PAINT -> {
+                val lp = lastPaint
+                if (tap || lp == null || ScreenState.d(lp, p) > 14f) {
+                    screen.paint(p)
+                    lastPaint = p
+                }
+            }
+            Tool.MOP -> if (screen.clean(p, 60f) > 0) screen.sparkleAt(p, 3)
+        }
+    }
+
+    fun startVent() {
+        if (duckVisible) { duckVisible = false; nagEpoch++ }
+        venting = true
+    }
+
+    fun stopVent() { venting = false }
+
+    fun dismissDuck() {
+        duckVisible = false
+        nagEpoch++
+    }
+}
+
+/** Drives effect physics. Only one window per BuddyState should run this with active=true. */
 @Composable
-fun App(alwaysOnTop: Boolean, onToggleTop: (Boolean) -> Unit) {
-    val state = remember { ScreenState() }
-    var tool by remember { mutableStateOf(Tool.PUNCH) }
-    val lastPaint = remember { mutableStateOf<Offset?>(null) }
-    val emojiFont = FontFamily(Font(Res.font.noto_color_emoji))
-
-    var duckVisible by remember { mutableStateOf(false) }
-    var duckMsg by remember { mutableStateOf(NAGS.first()) }
-    var nagEpoch by remember { mutableIntStateOf(0) }
-
-    // main frame loop
+fun FrameLoop(state: BuddyState, active: Boolean = true) {
+    if (!active) return
     LaunchedEffect(Unit) {
         var last = 0L
         while (true) {
             withFrameNanos { now ->
-                if (last != 0L) state.update(((now - last) / 1e9f).coerceAtMost(0.05f), state.area)
+                if (last != 0L) state.screen.update(((now - last) / 1e9f).coerceAtMost(0.05f), state.screen.area)
                 last = now
             }
         }
     }
+}
 
-    // nag duck timer
-    LaunchedEffect(nagEpoch) {
-        delay(if (nagEpoch == 0) FIRST_NAG_MS else NAG_INTERVAL_MS)
-        duckMsg = NAGS.random()
-        duckVisible = true
+/** Schedules the duck: first nag after 2 min, then every 25 min, visible for 20 s. */
+@Composable
+fun NagTimer(state: BuddyState) {
+    LaunchedEffect(state.nagEpoch) {
+        delay(if (state.nagEpoch == 0) FIRST_NAG_MS else NAG_INTERVAL_MS)
+        state.duckMsg = NAGS.random()
+        state.duckVisible = true
     }
-    LaunchedEffect(duckVisible) {
-        if (duckVisible) {
+    LaunchedEffect(state.duckVisible) {
+        if (state.duckVisible) {
             delay(NAG_SHOW_MS)
-            duckVisible = false
-            nagEpoch++
+            state.dismissDuck()
         }
     }
+}
 
-    val act: (Offset, Boolean) -> Unit = { p, tap ->
-        when (tool) {
-            Tool.PUNCH -> if (tap) state.punch(p)
-            Tool.WATER -> state.water(p, !tap)
-            Tool.PAINT -> {
-                val lp = lastPaint.value
-                if (tap || lp == null || ScreenState.d(lp, p) > 14f) {
-                    state.paint(p)
-                    lastPaint.value = p
+/** The glass. [drawBackground]=false renders transparently — for the see-through overlay. */
+@Composable
+fun EffectsSurface(
+    state: BuddyState,
+    drawBackground: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(
+        modifier
+            .onSizeChanged { state.screen.area = Size(it.width.toFloat(), it.height.toFloat()) }
+            .pointerInput(state.tool) { detectTapGestures { p -> state.act(p, true) } }
+            .pointerInput(state.tool) {
+                detectDragGestures(
+                    onDragStart = { p -> state.act(p, false) },
+                    onDrag = { ch, _ ->
+                        ch.consume()
+                        state.act(ch.position, false)
+                    },
+                )
+            }
+    ) {
+        if (drawBackground) drawRect(Brush.verticalGradient(listOf(Color(0xFFE9F1F7), Color(0xFFCFE0EE))))
+        for (e in state.screen.effects) drawEffect(e)
+    }
+}
+
+/** Compact floating HUD for the fullscreen vent overlay. */
+@Composable
+private fun MiniToolbar(
+    state: BuddyState,
+    emojiFont: FontFamily,
+    onDone: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        color = Color(0xCCF7FAFD),
+        shape = RoundedCornerShape(14.dp),
+        shadowElevation = 6.dp,
+        modifier = modifier,
+    ) {
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            for (t in Tool.entries) {
+                val selected = t == state.tool
+                Surface(
+                    onClick = { state.tool = t },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (selected) Color(0xFFD8E9FF) else Color.Transparent,
+                ) {
+                    Text(
+                        emojiAnnotated(t.emoji, emojiFont),
+                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        fontSize = 18.sp,
+                    )
                 }
             }
-            Tool.MOP -> if (state.clean(p, 60f) > 0) state.sparkleAt(p, 3)
+            Spacer(Modifier.width(6.dp))
+            TextButton(onClick = { state.screen.cleanAll() }) {
+                Text(emojiAnnotated("✨", emojiFont), fontSize = 16.sp)
+            }
+            TextButton(onClick = onDone) {
+                Text(emojiAnnotated("✅ Done", emojiFont), fontSize = 13.sp)
+            }
         }
     }
+}
+
+/** Fullscreen see-through vent mode content: glass everywhere, HUD on top, cat keeps you company. */
+@Composable
+fun OverlayContent(state: BuddyState, emojiFont: FontFamily, onDone: () -> Unit) {
+    Box(
+        Modifier.fillMaxSize()
+            .graphicsLayer {
+                translationX = state.screen.shake.x
+                translationY = state.screen.shake.y
+            }
+    ) {
+        EffectsSurface(state, drawBackground = false, Modifier.fillMaxSize())
+        MiniToolbar(state, emojiFont, onDone, Modifier.align(Alignment.TopCenter).padding(top = 14.dp))
+        Text(
+            emojiAnnotated("punch anywhere on the glass  •  Esc to get back to work", emojiFont),
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
+            fontSize = 12.sp,
+            color = Color(0x66000000),
+        )
+        Cat(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp))
+    }
+}
+
+/** Standalone windowed app — what the web (wasm) build runs. */
+@Composable
+fun App() {
+    val state = remember { BuddyState() }
+    val emojiFont = FontFamily(Font(Res.font.noto_color_emoji))
+    FrameLoop(state)
+    NagTimer(state)
 
     Column(
         Modifier.fillMaxSize()
             .graphicsLayer {
-                translationX = state.shake.x
-                translationY = state.shake.y
+                translationX = state.screen.shake.x
+                translationY = state.screen.shake.y
             }
     ) {
-        Toolbar(tool, { tool = it }, { state.cleanAll() }, alwaysOnTop, onToggleTop, emojiFont)
+        Toolbar(state, emojiFont)
         Box(Modifier.fillMaxSize()) {
-            Canvas(
-                Modifier.fillMaxSize()
-                    .onSizeChanged { state.area = Size(it.width.toFloat(), it.height.toFloat()) }
-                    .pointerInput(tool) { detectTapGestures { p -> act(p, true) } }
-                    .pointerInput(tool) {
-                        detectDragGestures(
-                            onDragStart = { p -> act(p, false) },
-                            onDrag = { ch, _ ->
-                                ch.consume()
-                                act(ch.position, false)
-                            },
-                        )
-                    }
-            ) {
-                drawRect(Brush.verticalGradient(listOf(Color(0xFFE9F1F7), Color(0xFFCFE0EE))))
-                for (e in state.effects) drawEffect(e)
-            }
+            EffectsSurface(state, drawBackground = true, Modifier.fillMaxSize())
 
             Text(
                 emojiAnnotated("tip: 👊 punch  •  🧹 sapu to clean  •  💧 water  •  🎨 paint  •  pet the cat", emojiFont),
@@ -178,24 +282,14 @@ fun App(alwaysOnTop: Boolean, onToggleTop: (Boolean) -> Unit) {
             Cat(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp))
 
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                ReminderDuck(duckVisible, duckMsg, emojiFont) {
-                    duckVisible = false
-                    nagEpoch++
-                }
+                ReminderDuck(state.duckVisible, state.duckMsg, emojiFont) { state.dismissDuck() }
             }
         }
     }
 }
 
 @Composable
-private fun Toolbar(
-    current: Tool,
-    onTool: (Tool) -> Unit,
-    onCleanAll: () -> Unit,
-    alwaysOnTop: Boolean,
-    onToggleTop: (Boolean) -> Unit,
-    emojiFont: FontFamily,
-) {
+private fun Toolbar(state: BuddyState, emojiFont: FontFamily) {
     Surface(color = Color(0xFFF7FAFD), shadowElevation = 4.dp) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -203,9 +297,9 @@ private fun Toolbar(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             for (t in Tool.entries) {
-                val selected = t == current
+                val selected = t == state.tool
                 Surface(
-                    onClick = { onTool(t) },
+                    onClick = { state.tool = t },
                     shape = RoundedCornerShape(10.dp),
                     color = if (selected) Color(0xFFD8E9FF) else Color.Transparent,
                     border = if (selected) null else BorderStroke(1.dp, Color(0x22000000)),
@@ -220,10 +314,13 @@ private fun Toolbar(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            TextButton(onClick = onCleanAll) { Text(emojiAnnotated("✨ Clean all", emojiFont)) }
+            TextButton(onClick = { state.screen.cleanAll() }) { Text(emojiAnnotated("✨ Clean all", emojiFont)) }
             Spacer(Modifier.weight(1f))
-            Checkbox(checked = alwaysOnTop, onCheckedChange = onToggleTop)
-            Text("Always on top", fontSize = 12.sp)
+            Text(
+                emojiAnnotated("double-click the cat to vent 😤", emojiFont),
+                fontSize = 12.sp,
+                color = Color(0xFF445A6A),
+            )
         }
     }
 }
