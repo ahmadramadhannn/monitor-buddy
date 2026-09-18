@@ -1,9 +1,11 @@
 package com.monitorbuddy
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -11,7 +13,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -29,9 +35,10 @@ import androidx.compose.ui.window.WindowPlacement
 import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import java.awt.Point
+import java.awt.Toolkit
 import java.awt.image.BufferedImage
 import javax.imageio.ImageIO
-import kotlin.math.roundToInt
 import monitor_buddy.composeapp.generated.resources.Res
 import monitor_buddy.composeapp.generated.resources.noto_color_emoji
 import org.jetbrains.compose.resources.Font
@@ -69,6 +76,11 @@ fun main() = application {
                 if (e.key == Key.Escape) { state.stopVent(); true } else false
             },
         ) {
+            // hide the system arrow — the tool emoji becomes the cursor
+            LaunchedEffect(Unit) {
+                val blank = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
+                window.setCursor(Toolkit.getDefaultToolkit().createCustomCursor(blank, Point(0, 0), "blank"))
+            }
             OverlayContent(state, emojiFont) { state.stopVent() }
         }
     }
@@ -93,12 +105,12 @@ fun main() = application {
         }
     }
 
-    // ── The buddy: a little cat living on your actual desktop ──────────────
+    // ── The buddy: cat + tool chips living on your actual desktop ──────────
     Window(
         onCloseRequest = quit,
         title = "MonitorBuddy",
         visible = !state.venting,
-        state = rememberWindowState(width = 220.dp, height = 300.dp, position = WindowPosition.Aligned(Alignment.BottomEnd)),
+        state = rememberWindowState(width = 250.dp, height = 340.dp, position = WindowPosition.Aligned(Alignment.BottomEnd)),
         undecorated = true,
         transparent = true,
         resizable = false,
@@ -106,20 +118,52 @@ fun main() = application {
         alwaysOnTop = true,
     ) {
         val win = window
-        Box(Modifier.fillMaxSize()) {
-            Row(
-                Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+        var grab by remember { mutableStateOf<Point?>(null) }
+
+        // screen-coordinate deltas: moving the window can't cancel the drag
+        fun moveWindowToPointer() {
+            val cur = java.awt.MouseInfo.getPointerInfo()?.location
+            val g = grab
+            if (cur != null && g != null) {
+                win.setLocation(win.x + (cur.x - g.x), win.y + (cur.y - g.y))
+                grab = cur
+            }
+        }
+
+        Box(
+            Modifier.fillMaxSize()
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { grab = java.awt.MouseInfo.getPointerInfo()?.location },
+                        onDragEnd = { grab = null },
+                        onDragCancel = { grab = null },
+                    ) { ch, _ ->
+                        ch.consume()
+                        moveWindowToPointer()
+                    }
+                }
+        ) {
+            Column(
+                Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                MiniChip(emojiFont, "😤", "vent") { state.startVent() }
+                // tools right on the buddy — pick one and vent mode opens with it
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    for (t in Tool.entries) {
+                        MiniChip(emojiFont, t.emoji, null) {
+                            state.tool = t
+                            state.startVent()
+                        }
+                    }
+                }
                 MiniChip(emojiFont, "✕", null) { quit() }
             }
             Cat(
                 Modifier.align(Alignment.BottomCenter),
                 onVentRequest = { state.startVent() },
-                onDragDelta = { delta ->
-                    win.setLocation(win.x + delta.x.roundToInt(), win.y + delta.y.roundToInt())
-                },
+                onDragStart = { grab = java.awt.MouseInfo.getPointerInfo()?.location },
+                onDragDelta = { moveWindowToPointer() },
             )
         }
     }

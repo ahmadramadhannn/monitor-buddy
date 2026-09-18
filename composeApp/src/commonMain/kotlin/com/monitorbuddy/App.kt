@@ -32,11 +32,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -234,15 +239,24 @@ private fun MiniToolbar(
 /** Fullscreen see-through vent mode content: glass everywhere, HUD on top, cat keeps you company. */
 @Composable
 fun OverlayContent(state: BuddyState, emojiFont: FontFamily, onDone: () -> Unit) {
+    var cursor by remember { mutableStateOf<Offset?>(null) }
     Box(
         Modifier.fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        cursor = e.changes.firstOrNull()?.position
+                        if (e.type == PointerEventType.Exit) cursor = null
+                    }
+                }
+            }
             .graphicsLayer {
                 translationX = state.screen.shake.x
                 translationY = state.screen.shake.y
             }
     ) {
         EffectsSurface(state, drawBackground = false, Modifier.fillMaxSize())
-        MiniToolbar(state, emojiFont, onDone, Modifier.align(Alignment.TopCenter).padding(top = 14.dp))
         Text(
             emojiAnnotated("punch anywhere on the glass  •  Esc to get back to work", emojiFont),
             Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp),
@@ -250,6 +264,34 @@ fun OverlayContent(state: BuddyState, emojiFont: FontFamily, onDone: () -> Unit)
             color = Color(0x66000000),
         )
         Cat(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp))
+        MiniToolbar(state, emojiFont, onDone, Modifier.align(Alignment.TopCenter).padding(top = 14.dp))
+        // the tool emoji IS the cursor here (system arrow is hidden by the window)
+        CarriedCursor(state.tool.emoji, emojiFont, cursor, centered = true, Modifier.fillMaxSize())
+    }
+}
+
+/** The tool emoji follows the pointer — becomes the cursor when [centered]. */
+@Composable
+private fun CarriedCursor(
+    emoji: String,
+    emojiFont: FontFamily,
+    pos: Offset?,
+    centered: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val textMeasurer = rememberTextMeasurer()
+    val layout = remember(emoji, emojiFont) {
+        textMeasurer.measure(emojiAnnotated(emoji, emojiFont), TextStyle(fontSize = 26.sp))
+    }
+    Canvas(modifier) {
+        if (pos != null) {
+            val topLeft = if (centered) {
+                Offset(pos.x - layout.size.width / 2f, pos.y - layout.size.height / 2f)
+            } else {
+                Offset(pos.x + 16f, pos.y + 12f)
+            }
+            drawText(layout, topLeft = topLeft)
+        }
     }
 }
 
@@ -260,9 +302,19 @@ fun App() {
     val emojiFont = FontFamily(Font(Res.font.noto_color_emoji))
     FrameLoop(state)
     NagTimer(state)
+    var cursor by remember { mutableStateOf<Offset?>(null) }
 
     Column(
         Modifier.fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        cursor = e.changes.firstOrNull()?.position
+                        if (e.type == PointerEventType.Exit) cursor = null
+                    }
+                }
+            }
             .graphicsLayer {
                 translationX = state.screen.shake.x
                 translationY = state.screen.shake.y
@@ -284,6 +336,8 @@ fun App() {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 ReminderDuck(state.duckVisible, state.duckMsg, emojiFont) { state.dismissDuck() }
             }
+
+            CarriedCursor(state.tool.emoji, emojiFont, cursor, centered = false, Modifier.fillMaxSize())
         }
     }
 }

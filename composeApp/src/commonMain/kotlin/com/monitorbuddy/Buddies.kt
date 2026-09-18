@@ -61,12 +61,14 @@ private val INK = Color(0xFF2B2B2B)
  * A chunky cat. Pet it, drag it around, it judges you either way.
  * [onVentRequest] — invoked on double-click (opens the vent overlay on desktop).
  * [onDragDelta] — if set, dragging the cat moves the host window (desktop pet mode).
+ * [onDragStart] — invoked when a window-move drag begins (grab the screen pos there).
  */
 @Composable
 fun Cat(
     modifier: Modifier = Modifier,
     onVentRequest: (() -> Unit)? = null,
     onDragDelta: ((Offset) -> Unit)? = null,
+    onDragStart: (() -> Unit)? = null,
 ) {
     var pos by remember { mutableStateOf(Offset.Zero) }
     var phase by remember { mutableFloatStateOf(0f) }
@@ -129,7 +131,9 @@ fun Cat(
                     )
                 }
                 .pointerInput(onDragDelta) {
-                    detectDragGestures { ch, amt ->
+                    detectDragGestures(
+                        onDragStart = { onDragStart?.invoke() },
+                    ) { ch, amt ->
                         ch.consume()
                         if (onDragDelta != null) onDragDelta(amt) else pos += amt
                         if (happy <= 0f) {
