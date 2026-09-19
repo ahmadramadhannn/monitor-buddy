@@ -11,9 +11,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
-import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import java.awt.GraphicsEnvironment
@@ -59,10 +61,42 @@ fun main() = application {
     // Its input is SHAPED to the interactive rects (cat, dock, duck, marks),
     // so clicks everywhere else fall straight through to the desktop below.
     // No vent mode, no separate canvas — the app lives inside the screen.
+    //
+    // Geometry: WindowPlacement.Maximized is UNRELIABLE on X11 WMs (xfwm4
+    // refuses to maximize an undecorated, non-resizable, non-focusable window
+    // — it just floats at its default size, clipping everything). So we size
+    // the window to the EXACT monitor bounds via AWT ourselves — panels
+    // included, no WM workarea semantics involved.
+    val screenBounds = remember {
+        try {
+            GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .defaultScreenDevice.defaultConfiguration.bounds
+        } catch (_: Throwable) {
+            java.awt.Rectangle(0, 0, 1280, 720)
+        }
+    }
+    val awtScale = remember {
+        try {
+            GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .defaultScreenDevice.defaultConfiguration
+                .defaultTransform.scaleX.toFloat().takeIf { it >= 0.5f } ?: 1f
+        } catch (_: Throwable) {
+            1f
+        }
+    }
     Window(
         onCloseRequest = quit,
         title = "MonitorBuddy",
-        state = rememberWindowState(placement = WindowPlacement.Maximized),
+        state = rememberWindowState(
+            position = WindowPosition.Absolute(
+                (screenBounds.x / awtScale).dp,
+                (screenBounds.y / awtScale).dp,
+            ),
+            size = DpSize(
+                (screenBounds.width / awtScale).dp,
+                (screenBounds.height / awtScale).dp,
+            ),
+        ),
         undecorated = true,
         transparent = true,
         resizable = false,
@@ -72,7 +106,22 @@ fun main() = application {
         val win = window
         val shaping = remember { mutableStateOf(true) }
 
-        // Apply the input shape whenever the clickable set changes.
+        // Authority over geometry + translucency:
+        //  - exact monitor bounds in raw pixels (dp↔px conversions above are
+        //    only the first guess; this corrects any scaling mismatch),
+        //  - the documented AWT per-pixel-translucency recipe: the window
+        //    background MUST be a fully transparent color, otherwise some
+        //    platforms paint an opaque veil behind our effects.
+        LaunchedEffect(Unit) {
+            win.background = java.awt.Color(0, 0, 0, 0)
+            win.setLocation(screenBounds.x, screenBounds.y)
+            win.setSize(screenBounds.width, screenBounds.height)
+            win.toFront()
+        }
+
+        // Apply the input shape whenever the clickable set changes. Rects are
+        // in Compose px; scale them to AWT px so HiDPI display scaling can
+        // never desync the shape from what is actually drawn.
         LaunchedEffect(state) {
             snapshotFlow {
                 ShapeKey(
@@ -83,7 +132,14 @@ fun main() = application {
                     state.sized,
                 )
             }.collect {
-                applyShape(win, state.shapeRects(), shaping)
+                if (win.width <= 1 || win.height <= 1) return@collect
+                val area = state.screen.area
+                val sx = if (area.width > 1f) win.width.toFloat() / area.width else 1f
+                val sy = if (area.height > 1f) win.height.toFloat() / area.height else 1f
+                val rects = state.shapeRects().map { r ->
+                    Rect(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy)
+                }
+                applyShape(win, rects, shaping)
             }
         }
 
