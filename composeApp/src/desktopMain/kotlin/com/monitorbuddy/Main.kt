@@ -1,116 +1,68 @@
 package com.monitorbuddy
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Tray
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPlacement
-import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import java.awt.GraphicsEnvironment
 import java.awt.Point
 import java.awt.Toolkit
 import java.awt.image.BufferedImage
 import javax.imageio.ImageIO
+import kotlin.math.roundToInt
 import monitor_buddy.composeapp.generated.resources.Res
 import monitor_buddy.composeapp.generated.resources.noto_color_emoji
 import org.jetbrains.compose.resources.Font
 import org.jetbrains.compose.resources.decodeToImageBitmap
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Canvas as SkiaCanvas
+import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.Font as SkiaFont
+import org.jetbrains.skia.FontMgr
+import org.jetbrains.skia.Image
+import org.jetbrains.skia.Paint
+import org.jetbrains.skia.TextLine
 
 fun main() = application {
     val state = remember { BuddyState() }
     val emojiFont = FontFamily(Font(Res.font.noto_color_emoji))
     val quit: () -> Unit = { exitApplication() }
 
-    // ── System tray: quick vent toggle + quit ──────────────────────────────
+    // ── System tray: rage toggle, clean-up, quit ───────────────────────────
     if (java.awt.SystemTray.isSupported()) {
         Tray(
             icon = rememberCatTrayIcon(),
             tooltip = "MonitorBuddy",
             menu = {
-                Item("😤 Vent — punch the screen") { state.startVent() }
-                Item("✅ Done venting") { state.stopVent() }
+                Item("😤 Punch anywhere") { state.startRage() }
+                Item("✅ Done — back to normal") { state.stopRage() }
+                Item("✨ Clean everything") { state.screen.cleanAll() }
                 Separator()
                 Item("Quit") { quit() }
             },
         )
     }
 
-    // ── Vent overlay: transparent fullscreen glass over the whole screen ───
-    if (state.venting) {
-        Window(
-            onCloseRequest = { state.stopVent() },
-            state = rememberWindowState(placement = WindowPlacement.Fullscreen),
-            undecorated = true,
-            transparent = true,
-            resizable = false,
-            alwaysOnTop = true,
-            onKeyEvent = { e ->
-                if (e.key == Key.Escape) { state.stopVent(); true } else false
-            },
-        ) {
-            // hide the system arrow — the tool emoji becomes the cursor
-            LaunchedEffect(Unit) {
-                val blank = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB)
-                window.setCursor(Toolkit.getDefaultToolkit().createCustomCursor(blank, Point(0, 0), "blank"))
-            }
-            OverlayContent(state, emojiFont) { state.stopVent() }
-        }
-    }
-
-    // ── Duck popup: nags you back to work, never steals keyboard focus ─────
-    Window(
-        onCloseRequest = { state.dismissDuck() },
-        visible = state.duckVisible,
-        state = rememberWindowState(width = 460.dp, height = 260.dp, position = WindowPosition.Aligned(Alignment.TopCenter)),
-        undecorated = true,
-        transparent = true,
-        resizable = false,
-        focusable = false,
-        alwaysOnTop = true,
-    ) {
-        Box(
-            Modifier.fillMaxSize()
-                .pointerInput(Unit) { detectTapGestures { state.dismissDuck() } },
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            ReminderDuck(state.duckVisible, state.duckMsg, emojiFont) { state.dismissDuck() }
-        }
-    }
-
-    // ── The buddy: cat + tool chips living on your actual desktop ──────────
+    // ── ONE window: a fullscreen transparent layer painted onto the screen ─
+    // Its input is SHAPED to the interactive rects (cat, dock, duck, marks),
+    // so clicks everywhere else fall straight through to the desktop below.
+    // No vent mode, no separate canvas — the app lives inside the screen.
     Window(
         onCloseRequest = quit,
         title = "MonitorBuddy",
-        visible = !state.venting,
-        state = rememberWindowState(width = 250.dp, height = 340.dp, position = WindowPosition.Aligned(Alignment.BottomEnd)),
+        state = rememberWindowState(placement = WindowPlacement.Maximized),
         undecorated = true,
         transparent = true,
         resizable = false,
@@ -118,83 +70,111 @@ fun main() = application {
         alwaysOnTop = true,
     ) {
         val win = window
-        var grab by remember { mutableStateOf<Point?>(null) }
+        val shaping = remember { mutableStateOf(true) }
 
-        // screen-coordinate deltas: moving the window can't cancel the drag
-        fun moveWindowToPointer() {
-            val cur = java.awt.MouseInfo.getPointerInfo()?.location
-            val g = grab
-            if (cur != null && g != null) {
-                win.setLocation(win.x + (cur.x - g.x), win.y + (cur.y - g.y))
-                grab = cur
+        // Apply the input shape whenever the clickable set changes.
+        LaunchedEffect(state) {
+            snapshotFlow {
+                ShapeKey(
+                    state.shapeVersion,
+                    state.screen.interactiveVersion,
+                    state.duckVisible,
+                    state.rage,
+                    state.sized,
+                )
+            }.collect {
+                applyShape(win, state.shapeRects(), shaping)
             }
         }
 
-        Box(
-            Modifier.fillMaxSize()
-                .pointerInput(Unit) {
-                    detectDragGestures(
-                        onDragStart = { grab = java.awt.MouseInfo.getPointerInfo()?.location },
-                        onDragEnd = { grab = null },
-                        onDragCancel = { grab = null },
-                    ) { ch, _ ->
-                        ch.consume()
-                        moveWindowToPointer()
-                    }
-                }
-        ) {
-            Column(
-                Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                // tools right on the buddy — pick one and vent mode opens with it
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    for (t in Tool.entries) {
-                        MiniChip(emojiFont, t.emoji, null) {
-                            state.tool = t
-                            state.startVent()
-                        }
-                    }
-                }
-                MiniChip(emojiFont, "✕", null) { quit() }
-            }
-            Cat(
-                Modifier.align(Alignment.BottomCenter),
-                onVentRequest = { state.startVent() },
-                onDragStart = { grab = java.awt.MouseInfo.getPointerInfo()?.location },
-                onDragDelta = { moveWindowToPointer() },
-            )
+        // The tool emoji IS the cursor (rendered with the bundled emoji font).
+        LaunchedEffect(state.tool) {
+            cursorForTool(state.tool)?.let { win.cursor = it }
         }
+
+        ScreenScene(state, emojiFont, drawBackground = false, carriedCursor = false, onQuit = quit)
     }
 }
 
-@Composable
-private fun MiniChip(
-    emojiFont: FontFamily,
-    emoji: String,
-    label: String?,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(10.dp),
-        color = Color(0x66FFFFFF),
-        border = BorderStroke(1.dp, Color(0x33000000)),
-    ) {
-        Row(
-            Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Text(emojiAnnotated(emoji, emojiFont), fontSize = 13.sp)
-            if (label != null) Text(label, fontSize = 11.sp, color = Color(0xFF445A6A))
+private data class ShapeKey(
+    val shape: Int,
+    val marks: Int,
+    val duck: Boolean,
+    val rage: Boolean,
+    val sized: Boolean,
+)
+
+/**
+ * Clips BOTH rendering and input to [rects]. Clicks outside the shape go to
+ * whatever window sits below (i.e. your desktop apps). If the platform does
+ * not support shaping we degrade to a compact corner window so the desktop
+ * stays usable and the buddy still works.
+ */
+private fun applyShape(win: java.awt.Window, rects: List<Rect>, shaping: MutableState<Boolean>) {
+    if (!shaping.value) return
+    try {
+        val area = java.awt.geom.Area()
+        for (r in rects) {
+            area.add(
+                java.awt.geom.Area(
+                    java.awt.Rectangle(
+                        r.left.roundToInt(),
+                        r.top.roundToInt(),
+                        r.width.roundToInt().coerceAtLeast(2),
+                        r.height.roundToInt().coerceAtLeast(2),
+                    ),
+                ),
+            )
         }
+        win.shape = if (area.isEmpty) null else area
+    } catch (t: Throwable) {
+        shaping.value = false
+        try {
+            win.shape = null
+        } catch (_: Throwable) {}
+        try {
+            val b = GraphicsEnvironment.getLocalGraphicsEnvironment()
+                .defaultScreenDevice.defaultConfiguration.bounds
+            (win as? java.awt.Frame)?.extendedState = java.awt.Frame.NORMAL
+            win.setBounds(b.x + b.width - 310, b.y + b.height - 440, 300, 430)
+        } catch (_: Throwable) {}
     }
+}
+
+// ── custom cursors: the tool emoji rendered with the bundled Noto Color Emoji ──
+
+private val cursorCache = HashMap<String, java.awt.Cursor>()
+
+private suspend fun cursorForTool(tool: Tool): java.awt.Cursor? {
+    cursorCache[tool.emoji]?.let { return it }
+    val img = renderEmojiImage(tool.emoji) ?: return null
+    val cursor = Toolkit.getDefaultToolkit().createCustomCursor(img, Point(16, 16), "mb-${tool.name}")
+    cursorCache[tool.emoji] = cursor
+    return cursor
+}
+
+/** Renders an emoji to a 48x48 ARGB image via skia (same font the app paints with). */
+private suspend fun renderEmojiImage(emoji: String): java.awt.Image? = try {
+    val bytes = Res.readBytes("font/noto_color_emoji.ttf")
+    val f = java.io.File.createTempFile("mb-emoji", ".ttf")
+    f.writeBytes(bytes)
+    f.deleteOnExit()
+    val typeface = FontMgr.default.makeFromFile(f.absolutePath, 0) ?: return null
+    val font = SkiaFont(typeface, 40f)
+    val line = TextLine.make(emoji, font)
+    val bmp = Bitmap()
+    bmp.allocN32Pixels(48, 48, false)
+    bmp.erase(0)
+    val canvas = SkiaCanvas(bmp)
+    canvas.drawTextLine(line, (48f - line.width) / 2f, (48f - line.height) / 2f - line.ascent, Paint())
+    val png = Image.makeFromBitmap(bmp).encodeToData(EncodedImageFormat.PNG, 100)?.bytes ?: return null
+    ImageIO.read(java.io.ByteArrayInputStream(png))
+} catch (t: Throwable) {
+    null
 }
 
 /** Tiny cat face drawn programmatically — tray icon without shipping an asset. */
-@Composable
+@androidx.compose.runtime.Composable
 private fun rememberCatTrayIcon(): Painter = remember {
     val img = BufferedImage(32, 32, BufferedImage.TYPE_INT_ARGB)
     val g = img.createGraphics()

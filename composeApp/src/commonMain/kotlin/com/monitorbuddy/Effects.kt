@@ -4,13 +4,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
 
@@ -27,8 +31,13 @@ sealed interface Effect {
     fun update(dt: Float, size: Size) {}
 }
 
+/** Marks that persist on the screen and stay clickable (they join the input shape). */
+interface Interactive {
+    val bounds: Rect
+}
+
 /** Radial glass cracks from a punch. */
-class Crack(val origin: Offset, val branches: List<List<Offset>>) : Effect {
+class Crack(val origin: Offset, val branches: List<List<Offset>>, override val bounds: Rect) : Effect, Interactive {
     override var dead = false
 }
 
@@ -51,12 +60,15 @@ class WetSpot(var x: Float, var y: Float, val r: Float, val color: Color = WET_B
     var alpha = 0.35f
     override var dead = false
     override fun update(dt: Float, size: Size) {
-        alpha -= 0.03f * dt
+        alpha -= 0.09f * dt
         if (alpha <= 0f) dead = true
     }
 }
 
-class PaintSplat(var x: Float, var y: Float, val r: Float, val color: Color, val blobs: List<Offset>) : Effect {
+class PaintSplat(
+    var x: Float, var y: Float, val r: Float, val color: Color, val blobs: List<Offset>,
+    override val bounds: Rect,
+) : Effect, Interactive {
     override var dead = false
 }
 
@@ -78,6 +90,17 @@ class ScreenState {
     var area by mutableStateOf(Size(960f, 560f))
     var shake by mutableStateOf(Offset.Zero)
     private var shakeT = 0f
+    val shaking get() = shakeT > 0f
+
+    /** Bumped whenever the set of persistent, clickable marks changes. */
+    var interactiveVersion by mutableIntStateOf(0)
+
+    /** Bounding boxes of everything the user can click on (cracks, paint). */
+    fun interactiveBounds(): List<Rect> = effects.mapNotNull { (it as? Interactive)?.bounds }
+
+    /** True while something is actively animating (frame loop can idle otherwise). */
+    fun hasTransient(): Boolean =
+        shakeT > 0f || effects.any { it !is Crack && it !is PaintSplat }
 
     fun update(dt: Float, size: Size) {
         for (e in effects) e.update(dt, size)
@@ -104,6 +127,7 @@ class ScreenState {
         repeat(7) {
             effects += Sparkle(pos.x, pos.y, Random.nextFloat() * 260f - 130f, Random.nextFloat() * 260f - 130f, 0.4f)
         }
+        interactiveVersion++
     }
 
     fun sparkleAt(pos: Offset, n: Int) {
@@ -133,15 +157,18 @@ class ScreenState {
             val d = r * (0.5f + Random.nextFloat())
             Offset(cos(a) * d, sin(a) * d)
         }
-        effects += PaintSplat(pos.x, pos.y, r, c, blobs)
+        val pad = r * 2.2f + 6f
+        effects += PaintSplat(pos.x, pos.y, r, c, blobs, Rect(pos.x - pad, pos.y - pad, pos.x + pad, pos.y + pad))
         if (Random.nextFloat() < 0.5f) {
             effects += Droplet(pos.x, pos.y + r, 0f, 30f, 2.5f, c)
         }
+        interactiveVersion++
     }
 
     /** Mop: remove everything near [pos]. Returns how much got cleaned. */
     fun clean(pos: Offset, radius: Float): Int {
         var n = 0
+        var interactive = 0
         var i = 0
         while (i < effects.size) {
             val e = effects[i]
@@ -153,9 +180,11 @@ class ScreenState {
                 is Sparkle -> false
             }
             if (hit) {
+                if (e is Interactive) interactive++
                 effects.removeAt(i); n++
             } else i++
         }
+        if (interactive > 0) interactiveVersion++
         return n
     }
 
@@ -170,11 +199,14 @@ class ScreenState {
                 0.8f,
             )
         }
+        interactiveVersion++
     }
 
     private fun makeCrack(origin: Offset): Crack {
         val n = Random.nextInt(5, 9)
         val branches = mutableListOf<List<Offset>>()
+        var minX = origin.x; var maxX = origin.x
+        var minY = origin.y; var maxY = origin.y
         repeat(n) { i ->
             var angle = 2f * PI.toFloat() * i / n + Random.nextFloat() * 0.5f
             var x = origin.x
@@ -186,10 +218,14 @@ class ScreenState {
                 x += cos(angle) * len
                 y += sin(angle) * len
                 pts += Offset(x, y)
+                minX = min(minX, x); maxX = max(maxX, x)
+                minY = min(minY, y); maxY = max(maxY, y)
             }
             branches += pts
         }
-        return Crack(origin, branches)
+        val pad = 14f
+        val bounds = Rect(minX - pad, minY - pad, maxX + pad, maxY + pad)
+        return Crack(origin, branches, bounds)
     }
 
     companion object {

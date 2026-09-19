@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.random.Random
@@ -58,19 +59,21 @@ private val PINK = Color(0xFFF48FB1)
 private val INK = Color(0xFF2B2B2B)
 
 /**
- * A chunky cat. Pet it, drag it around, it judges you either way.
- * [onVentRequest] — invoked on double-click (opens the vent overlay on desktop).
- * [onDragDelta] — if set, dragging the cat moves the host window (desktop pet mode).
- * [onDragStart] — invoked when a window-move drag begins (grab the screen pos there).
+ * A chunky cat. Tap it and it smashes the glass around itself, drag it anywhere,
+ * double-tap for full rage. [posPx] is the top-left corner in px; dragging just
+ * reports deltas — the caller moves it (state on desktop, so no window juggling).
+ *
+ * The cat sleeps when idle: its animation loop only requests frames while it is
+ * awake (recently touched, talking, or wiggling), so an idle cat costs zero redraws.
  */
 @Composable
 fun Cat(
+    posPx: Offset,
     modifier: Modifier = Modifier,
-    onVentRequest: (() -> Unit)? = null,
-    onDragDelta: ((Offset) -> Unit)? = null,
-    onDragStart: (() -> Unit)? = null,
+    onTap: () -> Unit = {},
+    onDoubleTap: () -> Unit = {},
+    onDrag: (Offset) -> Unit = {},
 ) {
-    var pos by remember { mutableStateOf(Offset.Zero) }
     var phase by remember { mutableFloatStateOf(0f) }
     var sinceBlink by remember { mutableFloatStateOf(0f) }
     var blinkGap by remember { mutableFloatStateOf(3f) }
@@ -78,38 +81,48 @@ fun Cat(
     var wiggle by remember { mutableFloatStateOf(0f) }
     var bubble by remember { mutableStateOf<String?>(null) }
     var bubbleT by remember { mutableFloatStateOf(0f) }
+    var awakeUntil by remember { mutableStateOf(nowMs() + 4500L) }
+
+    LaunchedEffect(Unit) {
+        bubble = "psst — click me to punch the screen 👊"
+        bubbleT = 5f
+    }
 
     LaunchedEffect(Unit) {
         var last = 0L
         while (true) {
-            withFrameNanos { now ->
-                val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.05f)
-                last = now
-                phase += dt
-                sinceBlink += dt
-                if (sinceBlink >= blinkGap + 0.15f) {
-                    sinceBlink = 0f
-                    blinkGap = Random.nextFloat() * 3f + 2.5f
+            if (nowMs() < awakeUntil || bubble != null || happy > 0f || wiggle > 0f) {
+                withFrameNanos { now ->
+                    val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.05f)
+                    last = now
+                    phase += dt
+                    sinceBlink += dt
+                    if (sinceBlink >= blinkGap + 0.15f) {
+                        sinceBlink = 0f
+                        blinkGap = Random.nextFloat() * 3f + 2.5f
+                    }
+                    if (happy > 0f) happy -= dt
+                    if (wiggle > 0f) wiggle -= dt
+                    if (bubbleT > 0f) {
+                        bubbleT -= dt
+                        if (bubbleT <= 0f) bubble = null
+                    }
                 }
-                if (happy > 0f) happy -= dt
-                if (wiggle > 0f) wiggle -= dt
-                if (bubbleT > 0f) {
-                    bubbleT -= dt
-                    if (bubbleT <= 0f) bubble = null
-                }
+            } else {
+                last = 0L
+                delay(180)
             }
         }
     }
 
-    Column(
-        modifier.offset { IntOffset(pos.x.roundToInt(), pos.y.roundToInt()) },
-        horizontalAlignment = Alignment.CenterHorizontally,
+    fun wake() {
+        awakeUntil = nowMs() + 3000L
+    }
+
+    Box(
+        modifier.offset { IntOffset(posPx.x.roundToInt(), posPx.y.roundToInt()) },
+        contentAlignment = Alignment.TopCenter,
     ) {
-        if (bubble != null) {
-            Surface(color = Color.White, shape = RoundedCornerShape(12.dp), shadowElevation = 2.dp) {
-                Text(bubble!!, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), fontSize = 13.sp)
-            }
-        }
         Canvas(
             Modifier
                 .size(150.dp, 160.dp)
@@ -119,23 +132,29 @@ fun Cat(
                     scaleX = b
                     scaleY = b
                 }
-                .pointerInput(onVentRequest) {
+                .pointerInput(Unit) {
                     detectTapGestures(
                         onTap = {
+                            wake()
                             happy = 1.2f
                             wiggle = 0.6f
                             bubble = MEOWS.random()
                             bubbleT = 1.5f
+                            onTap()
                         },
-                        onDoubleTap = { onVentRequest?.invoke() },
+                        onDoubleTap = {
+                            wake()
+                            bubble = "OK OK — full rage!! 😤"
+                            bubbleT = 2f
+                            onDoubleTap()
+                        },
                     )
                 }
-                .pointerInput(onDragDelta) {
-                    detectDragGestures(
-                        onDragStart = { onDragStart?.invoke() },
-                    ) { ch, amt ->
+                .pointerInput(Unit) {
+                    detectDragGestures(onDragStart = { wake() }) { ch, amt ->
                         ch.consume()
-                        if (onDragDelta != null) onDragDelta(amt) else pos += amt
+                        wake()
+                        onDrag(amt)
                         if (happy <= 0f) {
                             happy = 1f
                             bubble = "Purrrr…"
@@ -145,6 +164,16 @@ fun Cat(
                 }
         ) {
             drawCat(phase, sinceBlink < 0.15f, happy > 0f)
+        }
+        if (bubble != null) {
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(12.dp),
+                shadowElevation = 2.dp,
+                modifier = Modifier.align(Alignment.TopCenter).offset(y = (-28).dp),
+            ) {
+                Text(bubble!!, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), fontSize = 13.sp)
+            }
         }
     }
 }
